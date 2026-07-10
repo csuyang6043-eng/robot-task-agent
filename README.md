@@ -211,6 +211,22 @@ await runAgent('请把储藏室里的钥匙（key）搬到客厅（living_room�
 | Three.js | 3D 场景渲染（WebGL） |
 | dotenv | 本地环境变量管理 |
 
+## 在线部署（Railway）
+
+让所有人都能通过公网访问体验，无需本地运行。
+
+### 步骤
+
+1. 访问 [railway.app](https://railway.app)，用 GitHub 账号登录
+2. **New Project** → **Deploy from GitHub repo** → 选择 `robot-task-agent`
+3. 部署完成后进入项目 → **Variables** → 添加环境变量：
+   ```
+   DEEPSEEK_API_KEY = your_api_key_here
+   ```
+4. **Redeploy** → 获得公网 URL（如 `https://robot-task-agent.up.railway.app`）
+
+> **安全保护**：服务内置频率限制（每 IP 每分钟最多 5 次请求），防止 API Key 被滥用。
+
 ## 扩展方向
 
 - **更复杂的任务**：多物品搬运、条件判断（"如果看到钥匙就拿"）
