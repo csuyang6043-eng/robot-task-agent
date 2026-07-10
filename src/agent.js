@@ -1,6 +1,6 @@
 require('dotenv').config();
 const OpenAI = require('openai');
-const { look, move, pick, place } = require('./world');
+const { look, move, pick, place, getSnapshot } = require('./world');
 
 const client = new OpenAI({
   baseURL: 'https://api.deepseek.com',
@@ -71,7 +71,7 @@ function executeTool(name, args) {
   }
 }
 
-async function runAgent(task) {
+async function runAgent(task, onStep) {
   console.log('\n' + '='.repeat(60));
   console.log(`任务: ${task}`);
   console.log('='.repeat(60));
@@ -106,7 +106,7 @@ async function runAgent(task) {
 
     if (!msg.tool_calls || msg.tool_calls.length === 0) {
       console.log(`\n[Agent 回答]\n${msg.content}`);
-      break;
+      return msg.content;
     }
 
     for (const call of msg.tool_calls) {
@@ -114,6 +114,16 @@ async function runAgent(task) {
       console.log(`  -> 调用工具: ${call.function.name}(${JSON.stringify(args)})`);
       const result = executeTool(call.function.name, args);
       console.log(`     结果: ${JSON.stringify(result)}`);
+
+      if (onStep) {
+        onStep({
+          step,
+          tool: call.function.name,
+          args,
+          result,
+          world: getSnapshot(),
+        });
+      }
 
       messages.push({
         role: 'tool',

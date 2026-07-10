@@ -83,4 +83,22 @@ function place(itemName, targetLocation) {
   return { success: true, message: `将 ${itemName} 放置在了 ${dest}` };
 }
 
-module.exports = { world, look, move, pick, place };
+function resetWorld() {
+  world.robot.location = 'kitchen';
+  world.robot.holding = null;
+  world.items.apple.location = 'kitchen';
+  world.items.book.location = 'bedroom';
+  world.items.cup.location = 'living_room';
+  world.items.key.location = 'storage';
+}
+
+function getSnapshot() {
+  return {
+    robot: { ...world.robot },
+    items: Object.fromEntries(
+      Object.entries(world.items).map(([k, v]) => [k, { ...v }])
+    ),
+  };
+}
+
+module.exports = { world, look, move, pick, place, resetWorld, getSnapshot };

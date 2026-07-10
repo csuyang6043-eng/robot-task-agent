@@ -1,0 +1,478 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<title>Robot Task Agent 3D</title>
+<script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/"}}</script>
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+body { display:flex; height:100vh; background:#0a0e1a; color:#e0e0e0; font-family:'Segoe UI',sans-serif; overflow:hidden; }
+#canvas-wrap { flex:1; position:relative; }
+canvas { display:block; width:100%; height:100%; }
+#panel { width:280px; background:#0d1220; border-left:1px solid #1e2940; display:flex; flex-direction:column; }
+#task-area { padding:14px 12px; border-bottom:1px solid #1e2940; }
+#task-area input { width:100%; padding:8px 10px; background:#1a2035; border:1px solid #2a3a55; border-radius:6px; color:#e0e0e0; font-size:0.82rem; margin-bottom:8px; outline:none; }
+#task-area input:focus { border-color:#7dd3fc; }
+#task-area button { width:100%; padding:8px; background:#2563eb; border:none; border-radius:6px; color:#fff; cursor:pointer; font-size:0.88rem; transition:background 0.2s; }
+#task-area button:hover:not(:disabled) { background:#1d4ed8; }
+#task-area button:disabled { background:#2a3a55; cursor:not-allowed; }
+#status { padding:7px 12px; font-size:0.76rem; color:#64748b; border-bottom:1px solid #1e2940; }
+#log { flex:1; overflow-y:auto; padding:10px 12px; font-size:0.79rem; line-height:1.75; }
+.li { padding:3px 0; border-bottom:1px solid #141d2e; }
+.li:last-child { border:none; }
+.cs { color:#475569; }
+.ct { color:#7dd3fc; font-weight:600; }
+.cr { color:#86efac; }
+.cd { color:#fbbf24; font-weight:600; }
+.ce { color:#f87171; }
+#legend { padding:10px 12px; border-top:1px solid #1e2940; font-size:0.72rem; color:#64748b; line-height:2; }
+.dot { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:4px; vertical-align:middle; }
+</style>
+</head>
+<body>
+<div id="canvas-wrap"><canvas id="c"></canvas></div>
+<div id="panel">
+  <div id="task-area">
+    <input id="ti" placeholder="输入自然语言任务..." value="请把厨房里的苹果（apple）搬到卧室（bedroom）"/>
+    <button id="btn" onclick="window.startTask()">▶ 执行任务</button>
+  </div>
+  <div id="status">就绪 — 鼠标拖拽可旋转视角</div>
+  <div id="log"><span style="color:#334155">等待任务…</span></div>
+  <div id="legend">
+    <span class="dot" style="background:#e74c3c"></span>🍎 苹果（kitchen）&nbsp;
+    <span class="dot" style="background:#3498db"></span>📖 书（bedroom）<br>
+    <span class="dot" style="background:#f39c12"></span>☕ 杯（living_room）&nbsp;
+    <span class="dot" style="background:#f1c40f"></span>🔑 钥匙（storage）<br>
+    <span class="dot" style="background:#00ff88"></span>机器人 &nbsp;
+    <span class="dot" style="background:#00e5ff;opacity:0.7"></span>历史轨迹
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+// ── Renderer / Scene / Camera ─────────────────────────────
+const canvas = document.getElementById('c');
+const wrap   = document.getElementById('canvas-wrap');
+
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x08101e);
+scene.fog = new THREE.FogExp2(0x08101e, 0.025);
+
+const camera = new THREE.PerspectiveCamera(48, 1, 0.1, 200);
+camera.position.set(0, 22, 16);
+
+const controls = new OrbitControls(camera, canvas);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.target.set(0, 0, 0);
+controls.minPolarAngle = 0.1;
+controls.maxPolarAngle = Math.PI / 2.1;
+controls.minDistance = 8;
+controls.maxDistance = 50;
+
+// ── Lighting ──────────────────────────────────────────────
+scene.add(new THREE.AmbientLight(0x7799cc, 0.7));
+
+const sun = new THREE.DirectionalLight(0xffffff, 1.4);
+sun.position.set(8, 20, 10);
+sun.castShadow = true;
+Object.assign(sun.shadow.camera, { left:-22, right:22, top:15, bottom:-15, near:0.5, far:60 });
+sun.shadow.mapSize.set(2048, 2048);
+scene.add(sun);
+
+const fill = new THREE.DirectionalLight(0x4488ff, 0.4);
+fill.position.set(-8, 10, -8);
+scene.add(fill);
+
+// ── Room data ─────────────────────────────────────────────
+const RW = 5.6, RD = 5.6;
+const ROOMS = {
+  storage:     { x:-9, z:0, color:0x7a4f35, wallColor:0x5a3a28, label:'储藏室\nstorage' },
+  kitchen:     { x:-3, z:0, color:0x2e6e4a, wallColor:0x1e4e3a, label:'厨房\nkitchen' },
+  living_room: { x: 3, z:0, color:0x2e4a7a, wallColor:0x1e3a5a, label:'客厅\nliving_room' },
+  bedroom:     { x: 9, z:0, color:0x6a3a7a, wallColor:0x4a2a5a, label:'卧室\nbedroom' },
+};
+const CONNECTS = [['storage','kitchen'],['kitchen','living_room'],['living_room','bedroom']];
+
+// ── Label texture helper ───────────────────────────────────
+function labelTex(lines) {
+  const c = Object.assign(document.createElement('canvas'), { width:256, height:128 });
+  const ctx = c.getContext('2d');
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 38px sans-serif';
+  ctx.fillText(lines[0], 128, 52);
+  ctx.font = '24px sans-serif';
+  ctx.fillStyle = '#aaaacc';
+  ctx.fillText(lines[1] || '', 128, 88);
+  return new THREE.CanvasTexture(c);
+}
+
+// ── Ground ────────────────────────────────────────────────
+const gnd = new THREE.Mesh(
+  new THREE.PlaneGeometry(80, 50),
+  new THREE.MeshLambertMaterial({ color: 0x070c18 })
+);
+gnd.rotation.x = -Math.PI / 2;
+gnd.receiveShadow = true;
+scene.add(gnd);
+
+// ── Grid helper ───────────────────────────────────────────
+const grid = new THREE.GridHelper(80, 40, 0x112233, 0x0d1a2a);
+grid.position.y = 0.01;
+scene.add(grid);
+
+// ── Build rooms ───────────────────────────────────────────
+const roomMeshes = {};
+
+Object.entries(ROOMS).forEach(([id, r]) => {
+  // Floor slab
+  const slab = new THREE.Mesh(
+    new THREE.BoxGeometry(RW, 0.18, RD),
+    new THREE.MeshLambertMaterial({ color: r.color })
+  );
+  slab.position.set(r.x, 0.09, r.z);
+  slab.receiveShadow = true;
+  scene.add(slab);
+  roomMeshes[id] = slab;
+
+  // Edge highlight
+  const edges = new THREE.EdgesGeometry(new THREE.BoxGeometry(RW, 0.18, RD));
+  const eLine = new THREE.LineSegments(edges, new THREE.LineBasicMaterial({
+    color: new THREE.Color(r.color).multiplyScalar(2.2), transparent: true, opacity: 0.7
+  }));
+  eLine.position.set(r.x, 0.09, r.z);
+  scene.add(eLine);
+
+  // Low walls (front + back only; sides open for corridors)
+  [[0, r.z + RD/2], [0, r.z - RD/2]].forEach(([ox, oz]) => {
+    const w = new THREE.Mesh(
+      new THREE.BoxGeometry(RW, 0.9, 0.14),
+      new THREE.MeshLambertMaterial({ color: r.wallColor })
+    );
+    w.position.set(r.x + ox, 0.54, oz);
+    w.castShadow = true;
+    w.receiveShadow = true;
+    scene.add(w);
+  });
+
+  // Outer side walls (only where NOT connected)
+  const connectedLeft  = CONNECTS.some(([a,b]) => (b===id && ROOMS[a].x < r.x) || (a===id && ROOMS[b].x < r.x));
+  const connectedRight = CONNECTS.some(([a,b]) => (b===id && ROOMS[a].x > r.x) || (a===id && ROOMS[b].x > r.x));
+  if (!connectedLeft)  addSideWall(r, -RW/2, r.wallColor);
+  if (!connectedRight) addSideWall(r,  RW/2, r.wallColor);
+
+  // Label sprite
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: labelTex(r.label.split('\n')), transparent: true, depthTest: false }));
+  sp.position.set(r.x, 3.0, r.z);
+  sp.scale.set(3.6, 1.8, 1);
+  scene.add(sp);
+});
+
+function addSideWall(r, ox, color) {
+  const w = new THREE.Mesh(
+    new THREE.BoxGeometry(0.14, 0.9, RD),
+    new THREE.MeshLambertMaterial({ color })
+  );
+  w.position.set(r.x + ox, 0.54, r.z);
+  w.castShadow = true;
+  w.receiveShadow = true;
+  scene.add(w);
+}
+
+// ── Corridors ─────────────────────────────────────────────
+CONNECTS.forEach(([a, b]) => {
+  const ra = ROOMS[a], rb = ROOMS[b];
+  const cx = (ra.x + rb.x) / 2;
+  const gapW = Math.abs(rb.x - ra.x) - RW;
+  if (gapW <= 0) return;
+  const corridor = new THREE.Mesh(
+    new THREE.BoxGeometry(gapW, 0.18, 2.2),
+    new THREE.MeshLambertMaterial({ color: 0x1a2535 })
+  );
+  corridor.position.set(cx, 0.09, 0);
+  corridor.receiveShadow = true;
+  scene.add(corridor);
+});
+
+// ── Items ─────────────────────────────────────────────────
+const ITEM_CFG = {
+  apple: { color:0xe74c3c, em:0.35, geo: new THREE.SphereGeometry(0.22, 14, 14) },
+  book:  { color:0x3498db, em:0.25, geo: new THREE.BoxGeometry(0.4, 0.12, 0.55) },
+  cup:   { color:0xf39c12, em:0.3,  geo: new THREE.CylinderGeometry(0.13, 0.17, 0.38, 12) },
+  key:   { color:0xf1c40f, em:0.35, geo: new THREE.BoxGeometry(0.12, 0.06, 0.45) },
+};
+const ITEM_OFFSET = { apple:[0.9,0.9], book:[-0.9,-0.9], cup:[0.9,-0.9], key:[-0.9,0.9] };
+const ITEM_INIT   = { apple:'kitchen', book:'bedroom', cup:'living_room', key:'storage' };
+
+const itemMeshes = {};
+Object.entries(ITEM_CFG).forEach(([name, cfg]) => {
+  const mat = new THREE.MeshLambertMaterial({ color:cfg.color, emissive:cfg.color, emissiveIntensity:cfg.em });
+  const m = new THREE.Mesh(cfg.geo, mat);
+  m.castShadow = true;
+  scene.add(m);
+  itemMeshes[name] = m;
+});
+
+function placeItem(name, roomId) {
+  const m = itemMeshes[name];
+  if (!m || !ROOMS[roomId]) return;
+  const r = ROOMS[roomId];
+  const [ox, oz] = ITEM_OFFSET[name] || [0,0];
+  m.position.set(r.x + ox, 0.42, r.z + oz);
+}
+Object.entries(ITEM_INIT).forEach(([n, r]) => placeItem(n, r));
+
+// ── Robot ─────────────────────────────────────────────────
+const robotGroup = new THREE.Group();
+
+const bodyMesh = new THREE.Mesh(
+  new THREE.CylinderGeometry(0.28, 0.34, 0.8, 16),
+  new THREE.MeshLambertMaterial({ color:0x00ff88, emissive:0x00cc66, emissiveIntensity:0.5 })
+);
+bodyMesh.position.y = 0.58;
+bodyMesh.castShadow = true;
+robotGroup.add(bodyMesh);
+
+const headMesh = new THREE.Mesh(
+  new THREE.SphereGeometry(0.22, 16, 16),
+  new THREE.MeshLambertMaterial({ color:0xaaffcc, emissive:0x00ff88, emissiveIntensity:0.3 })
+);
+headMesh.position.y = 1.08;
+headMesh.castShadow = true;
+robotGroup.add(headMesh);
+
+// Eye dots
+[-0.09, 0.09].forEach(ex => {
+  const eye = new THREE.Mesh(
+    new THREE.SphereGeometry(0.045, 8, 8),
+    new THREE.MeshBasicMaterial({ color:0x001a0a })
+  );
+  eye.position.set(ex, 1.1, 0.19);
+  robotGroup.add(eye);
+});
+
+const glow = new THREE.PointLight(0x00ff88, 2.5, 5);
+glow.position.y = 0.8;
+robotGroup.add(glow);
+
+scene.add(robotGroup);
+robotGroup.position.set(ROOMS.kitchen.x, 0, ROOMS.kitchen.z);
+
+// ── Trail system ──────────────────────────────────────────
+const trailPts = [];
+const trailGeo = new THREE.BufferGeometry();
+const trailLine = new THREE.Line(
+  trailGeo,
+  new THREE.LineBasicMaterial({ color:0x00e5ff, transparent:true, opacity:0.55, linewidth:2 })
+);
+scene.add(trailLine);
+
+const trailDots = [];
+
+function addTrailDot(pos) {
+  const dot = new THREE.Mesh(
+    new THREE.SphereGeometry(0.1, 8, 8),
+    new THREE.MeshBasicMaterial({ color:0x00e5ff, transparent:true, opacity:0.45 })
+  );
+  dot.position.set(pos.x, 0.28, pos.z);
+  scene.add(dot);
+  trailDots.push(dot);
+}
+
+function pushTrailPoint() {
+  const p = new THREE.Vector3(robotGroup.position.x, 0.28, robotGroup.position.z);
+  trailPts.push(p);
+  addTrailDot(p);
+  trailGeo.setFromPoints(trailPts.map(v => new THREE.Vector3(v.x, 0.28, v.z)));
+}
+
+// ── Animation queue ───────────────────────────────────────
+let animJob  = null;   // { from, to, t, onDone }
+const jobQueue = [];
+
+function queueMove(roomId, onDone) {
+  jobQueue.push({ roomId, onDone });
+  if (!animJob) nextJob();
+}
+
+function nextJob() {
+  if (!jobQueue.length) return;
+  const { roomId, onDone } = jobQueue.shift();
+  const from = robotGroup.position.clone();
+  const to   = new THREE.Vector3(ROOMS[roomId].x, 0, ROOMS[roomId].z);
+  animJob = {
+    from, to, t: 0,
+    onDone: () => { pushTrailPoint(); onDone && onDone(); nextJob(); }
+  };
+}
+
+function eio(t) { return t < 0.5 ? 2*t*t : -1 + (4 - 2*t)*t; }
+
+// ── Resize ────────────────────────────────────────────────
+function resize() {
+  const w = wrap.clientWidth, h = wrap.clientHeight;
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  renderer.setSize(w, h);
+}
+resize();
+window.addEventListener('resize', resize);
+
+// ── Render loop ───────────────────────────────────────────
+let heldItem = null;
+let bobT = 0, prevT = performance.now();
+
+(function animate() {
+  requestAnimationFrame(animate);
+  const now = performance.now();
+  const dt  = Math.min((now - prevT) / 1000, 0.1);
+  prevT = now;
+
+  controls.update();
+  bobT += dt * 2.2;
+  bodyMesh.position.y = 0.58 + Math.sin(bobT) * 0.04;
+  headMesh.position.y = 1.08 + Math.sin(bobT) * 0.04;
+
+  if (animJob) {
+    animJob.t += dt / 1.1;
+    if (animJob.t >= 1) {
+      animJob.t = 1;
+      robotGroup.position.lerpVectors(animJob.from, animJob.to, 1);
+      const done = animJob.onDone;
+      animJob = null;
+      done && done();
+    } else {
+      robotGroup.position.lerpVectors(animJob.from, animJob.to, eio(animJob.t));
+    }
+  }
+
+  if (heldItem && itemMeshes[heldItem]) {
+    const m = itemMeshes[heldItem];
+    m.position.set(robotGroup.position.x + 0.45, 0.9 + Math.sin(bobT)*0.04, robotGroup.position.z);
+    m.rotation.y += dt;
+  }
+
+  renderer.render(scene, camera);
+})();
+
+// ── State application ─────────────────────────────────────
+function applySnapshot(snap) {
+  heldItem = snap.robot.holding || null;
+  Object.entries(snap.items).forEach(([name, item]) => {
+    if (item.location !== 'robot') placeItem(name, item.location);
+  });
+}
+
+// ── Step processing queue ─────────────────────────────────
+const stepQueue = [];
+let processingQ = false;
+
+function processStepQueue() {
+  if (!stepQueue.length) { processingQ = false; return; }
+  processingQ = true;
+  const step = stepQueue.shift();
+
+  if (step.tool === 'move' && step.result?.success) {
+    queueMove(step.args.destination, () => {
+      applySnapshot(step.world);
+      processStepQueue();
+    });
+  } else {
+    applySnapshot(step.world);
+    setTimeout(processStepQueue, 250);
+  }
+}
+
+// ── Scene reset ───────────────────────────────────────────
+function resetScene() {
+  robotGroup.position.set(ROOMS.kitchen.x, 0, ROOMS.kitchen.z);
+  heldItem = null;
+  animJob = null;
+  jobQueue.length = 0;
+  stepQueue.length = 0;
+  processingQ = false;
+  trailPts.length = 0;
+  trailGeo.setFromPoints([]);
+  trailDots.forEach(d => scene.remove(d));
+  trailDots.length = 0;
+  Object.entries(ITEM_INIT).forEach(([n, r]) => placeItem(n, r));
+}
+
+// ── Log helpers ───────────────────────────────────────────
+const TOOL_ZH = { look:'👁 观察', move:'🚶 移动', pick:'✋ 拿取', place:'📥 放置' };
+
+function addLog(html) {
+  const log = document.getElementById('log');
+  if (log.querySelector('span[style]')) log.innerHTML = '';
+  const d = document.createElement('div');
+  d.className = 'li'; d.innerHTML = html;
+  log.appendChild(d);
+  log.scrollTop = log.scrollHeight;
+}
+
+// ── Main: start task ──────────────────────────────────────
+window.startTask = async function () {
+  const task = document.getElementById('ti').value.trim();
+  if (!task) return;
+  document.getElementById('btn').disabled = true;
+  document.getElementById('status').textContent = '运行中…';
+  document.getElementById('log').innerHTML = '';
+  resetScene();
+  addLog(`<span style="color:#fbbf24">▶ ${task}</span>`);
+
+  let res;
+  try {
+    res = await fetch('/run', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ task }),
+    });
+  } catch(e) {
+    addLog(`<span class="ce">❌ 无法连接服务器</span>`);
+    document.getElementById('btn').disabled = false;
+    return;
+  }
+
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream:true });
+    const lines = buf.split('\n');
+    buf = lines.pop();
+    for (const line of lines) {
+      if (!line.startsWith('data: ')) continue;
+      const data = JSON.parse(line.slice(6));
+      if (data.type === 'step') {
+        const tool = TOOL_ZH[data.tool] || data.tool;
+        const arg  = Object.values(data.args || {}).join(', ');
+        const msg  = data.result?.message || '';
+        addLog(`<span class="cs">步骤${data.step}</span> <span class="ct">${tool}${arg?'('+arg+')':''}</span> <span class="cr">${msg}</span>`);
+        stepQueue.push(data);
+        if (!processingQ) processStepQueue();
+      } else if (data.type === 'done') {
+        addLog(`<span class="cd">✅ ${data.message}</span>`);
+        document.getElementById('status').textContent = '完成';
+        document.getElementById('btn').disabled = false;
+      } else if (data.type === 'error') {
+        addLog(`<span class="ce">❌ ${data.message}</span>`);
+        document.getElementById('status').textContent = '出错';
+        document.getElementById('btn').disabled = false;
+      }
+    }
+  }
+};
+</script>
+</body>
+</html>
